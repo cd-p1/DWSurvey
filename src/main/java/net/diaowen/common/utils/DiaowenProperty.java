@@ -18,7 +18,7 @@ public class DiaowenProperty extends
 
 	public static String STORAGE_URL_PREFIX = null;
 	public static String SURVEYURL_MODE = "auto";
-	public static String WEBSITE_URL = "http://192.168.3.20:8080/#";
+	public static String WEBSITE_URL = "http://192.168.3.20:18080/#";
 //	private static Map<String, String> ctxPropertiesMap;
 
 	public static String LICENSE_DESC = null;

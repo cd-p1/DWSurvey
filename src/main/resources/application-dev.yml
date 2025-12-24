@@ -60,7 +60,7 @@ dwsurvey:
         web-pri: web-pri
 # 服务占用的端口号
 server:
-  port: 8080
+  port: 18080
   tomcat:
     max-http-form-post-size: -1
 
@@ -84,7 +84,7 @@ spring:
     # 连接账号
     username: root
     # 连接密码
-    password: 123456,.
+    password: 123456
     type: com.alibaba.druid.pool.DruidDataSource
     druid:
       initial-size: 5
@@ -134,11 +134,14 @@ spring:
         cache:
           use_second_level_cache: false
           use_query_cache: false
+  # Redis配置（可选，如果Redis不可用将自动使用内存缓存）
+  # 如果不需要Redis，可以注释掉以下配置
   redis:
     database: 0
     host: 127.0.0.1
     port: 6379
     password:
+    timeout: 2000ms  # 连接超时时间，避免启动时长时间等待
     jedis:
       pool:
         min-idle: 10

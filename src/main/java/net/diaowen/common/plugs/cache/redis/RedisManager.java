@@ -1,10 +1,13 @@
 package net.diaowen.common.plugs.cache.redis;
 
+import net.diaowen.common.plugs.cache.memory.MemoryCache;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.RedisTemplate;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
+import javax.annotation.PostConstruct;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -12,6 +15,8 @@ import java.util.stream.Stream;
 
 @Service
 public class RedisManager {
+
+    private static final Logger logger = LoggerFactory.getLogger(RedisManager.class);
 
     /**
      * 默认过期时长，单位：秒
@@ -23,9 +28,37 @@ public class RedisManager {
      */
     public static final long NOT_EXPIRE = -1;
 
-
-    @Autowired
+    @Autowired(required = false)
     private RedisTemplate redisTemplate;
+    
+    /**
+     * 内存缓存，当Redis不可用时使用
+     */
+    private final MemoryCache memoryCache = new MemoryCache();
+    
+    /**
+     * Redis是否可用
+     */
+    private boolean redisAvailable = false;
+    
+    @PostConstruct
+    public void init() {
+        // 检查Redis是否可用
+        if (redisTemplate != null) {
+            try {
+                // 尝试执行一个简单的操作来测试连接
+                redisTemplate.hasKey("__redis_test__");
+                redisAvailable = true;
+                logger.info("Redis连接正常，使用Redis作为缓存");
+            } catch (Exception e) {
+                redisAvailable = false;
+                logger.warn("Redis连接失败，将使用内存缓存: {}", e.getMessage());
+            }
+        } else {
+            redisAvailable = false;
+            logger.info("Redis未配置，将使用内存缓存");
+        }
+    }
 
     public void redisTest(){
 //        ValueOperations valueOperations = redisTemplate.opsForValue();
@@ -44,15 +77,19 @@ public class RedisManager {
      * @param timeUnit
      */
     public boolean expireKey(String key, long time, TimeUnit timeUnit) {
-        try {
-            if (time > 0) {
-                return redisTemplate.expire(key, time, timeUnit);
+        if (redisAvailable && redisTemplate != null) {
+            try {
+                if (time > 0) {
+                    return redisTemplate.expire(key, time, timeUnit);
+                }
+                return true;
+            } catch (Exception e) {
+                logger.debug("Redis操作失败，切换到内存缓存: {}", e.getMessage());
+                redisAvailable = false;
             }
-            return true;
-        } catch (Exception e) {
-            e.printStackTrace();
-            return false;
         }
+        // 使用内存缓存
+        return memoryCache.expire(key, time, timeUnit);
     }
 
 
@@ -63,7 +100,20 @@ public class RedisManager {
      * @param date
      */
     public boolean expireKeyAt(String key, Date date) {
-        return redisTemplate.expireAt(key, date);
+        if (redisAvailable && redisTemplate != null) {
+            try {
+                return redisTemplate.expireAt(key, date);
+            } catch (Exception e) {
+                logger.debug("Redis操作失败，切换到内存缓存: {}", e.getMessage());
+                redisAvailable = false;
+            }
+        }
+        // 使用内存缓存，计算剩余时间
+        long remaining = date.getTime() - System.currentTimeMillis();
+        if (remaining > 0) {
+            return memoryCache.expire(key, remaining, TimeUnit.MILLISECONDS);
+        }
+        return false;
     }
 
 
@@ -75,7 +125,16 @@ public class RedisManager {
      * @return TimeUnit.SECONDS 返回0代表为永久有效
      */
     public long getKeyExpire(String key, TimeUnit timeUnit) {
-        return redisTemplate.getExpire(key, timeUnit);
+        if (redisAvailable && redisTemplate != null) {
+            try {
+                return redisTemplate.getExpire(key, timeUnit);
+            } catch (Exception e) {
+                logger.debug("Redis操作失败，切换到内存缓存: {}", e.getMessage());
+                redisAvailable = false;
+            }
+        }
+        // 使用内存缓存
+        return memoryCache.getExpire(key, timeUnit);
     }
 
 
@@ -85,7 +144,16 @@ public class RedisManager {
      * @param key
      */
     public boolean persistKey(String key) {
-       return redisTemplate.persist(key);
+        if (redisAvailable && redisTemplate != null) {
+            try {
+                return redisTemplate.persist(key);
+            } catch (Exception e) {
+                logger.debug("Redis操作失败，切换到内存缓存: {}", e.getMessage());
+                redisAvailable = false;
+            }
+        }
+        // 使用内存缓存，设置为永不过期
+        return memoryCache.expire(key, -1, TimeUnit.SECONDS);
     }
 
     /**
@@ -95,12 +163,16 @@ public class RedisManager {
      * @return true 存在 false不存在
      */
     public boolean hasKey(String key) {
-        try {
-            return redisTemplate.hasKey(key);
-        } catch (Exception e) {
-            e.printStackTrace();
-            return false;
+        if (redisAvailable && redisTemplate != null) {
+            try {
+                return redisTemplate.hasKey(key);
+            } catch (Exception e) {
+                logger.debug("Redis操作失败，切换到内存缓存: {}", e.getMessage());
+                redisAvailable = false;
+            }
         }
+        // 使用内存缓存
+        return memoryCache.hasKey(key);
     }
 
 
@@ -111,7 +183,21 @@ public class RedisManager {
      * @param newKey
      */
     public void renameKey(String oldKey, String newKey) {
-        redisTemplate.rename(oldKey, newKey);
+        if (redisAvailable && redisTemplate != null) {
+            try {
+                redisTemplate.rename(oldKey, newKey);
+                return;
+            } catch (Exception e) {
+                logger.debug("Redis操作失败，切换到内存缓存: {}", e.getMessage());
+                redisAvailable = false;
+            }
+        }
+        // 使用内存缓存
+        Object value = memoryCache.get(oldKey);
+        if (value != null) {
+            memoryCache.set(newKey, value);
+            memoryCache.delete(oldKey);
+        }
     }
 
     /**
@@ -122,7 +208,24 @@ public class RedisManager {
      * @return 修改成功返回true
      */
     public boolean renameKeyNotExist(String oldKey, String newKey) {
-        return redisTemplate.renameIfAbsent(oldKey, newKey);
+        if (redisAvailable && redisTemplate != null) {
+            try {
+                return redisTemplate.renameIfAbsent(oldKey, newKey);
+            } catch (Exception e) {
+                logger.debug("Redis操作失败，切换到内存缓存: {}", e.getMessage());
+                redisAvailable = false;
+            }
+        }
+        // 使用内存缓存
+        if (!memoryCache.hasKey(newKey)) {
+            Object value = memoryCache.get(oldKey);
+            if (value != null) {
+                memoryCache.set(newKey, value);
+                memoryCache.delete(oldKey);
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -131,7 +234,17 @@ public class RedisManager {
      * @param key
      */
     public void deleteKey(String key) {
-        redisTemplate.delete(key);
+        if (redisAvailable && redisTemplate != null) {
+            try {
+                redisTemplate.delete(key);
+                return;
+            } catch (Exception e) {
+                logger.debug("Redis操作失败，切换到内存缓存: {}", e.getMessage());
+                redisAvailable = false;
+            }
+        }
+        // 使用内存缓存
+        memoryCache.delete(key);
     }
 
 
@@ -141,9 +254,18 @@ public class RedisManager {
      * @param keys
      */
     public void deleteKey(String... keys) {
-        Set<String> kSet = Stream.of(keys).map(k -> k).collect(Collectors.toSet());
-        redisTemplate.delete(kSet);
-//        redisTemplate.delete(CollectionUtils.arrayToList(key));
+        if (redisAvailable && redisTemplate != null) {
+            try {
+                Set<String> kSet = Stream.of(keys).map(k -> k).collect(Collectors.toSet());
+                redisTemplate.delete(kSet);
+                return;
+            } catch (Exception e) {
+                logger.debug("Redis操作失败，切换到内存缓存: {}", e.getMessage());
+                redisAvailable = false;
+            }
+        }
+        // 使用内存缓存
+        memoryCache.delete(keys);
     }
 
 
@@ -153,8 +275,18 @@ public class RedisManager {
      * @param keys
      */
     public void deleteKey(Collection<String> keys) {
-        Set<String> kSet = keys.stream().map(k -> k).collect(Collectors.toSet());
-        redisTemplate.delete(kSet);
+        if (redisAvailable && redisTemplate != null) {
+            try {
+                Set<String> kSet = keys.stream().map(k -> k).collect(Collectors.toSet());
+                redisTemplate.delete(kSet);
+                return;
+            } catch (Exception e) {
+                logger.debug("Redis操作失败，切换到内存缓存: {}", e.getMessage());
+                redisAvailable = false;
+            }
+        }
+        // 使用内存缓存
+        memoryCache.delete(keys);
     }
 
     /**
@@ -163,12 +295,16 @@ public class RedisManager {
      * @return
      */
     public Set<String> getPatternKey(String keys) {
-        try {
-            return redisTemplate.keys(keys);
-        } catch (Exception e) {
-            e.printStackTrace();
-            return null;
+        if (redisAvailable && redisTemplate != null) {
+            try {
+                return redisTemplate.keys(keys);
+            } catch (Exception e) {
+                logger.debug("Redis操作失败，切换到内存缓存: {}", e.getMessage());
+                redisAvailable = false;
+            }
         }
+        // 使用内存缓存
+        return memoryCache.keys(keys);
     }
 
 
@@ -179,7 +315,16 @@ public class RedisManager {
      * @return 值
      */
     public Object get(String key) {
-        return key == null ? null : redisTemplate.opsForValue().get(key);
+        if (redisAvailable && redisTemplate != null) {
+            try {
+                return redisTemplate.opsForValue().get(key);
+            } catch (Exception e) {
+                logger.debug("Redis操作失败，切换到内存缓存: {}", e.getMessage());
+                redisAvailable = false;
+            }
+        }
+        // 使用内存缓存
+        return memoryCache.get(key);
     }
 
     /**
@@ -190,23 +335,21 @@ public class RedisManager {
      * @return true成功 false失败
      */
     public boolean set(String key, Object value) {
-        try {
-            redisTemplate.opsForValue().set(key, value);
-            return true;
-        } catch (Exception e) {
-            e.printStackTrace();
-            return false;
+        if (redisAvailable && redisTemplate != null) {
+            try {
+                redisTemplate.opsForValue().set(key, value);
+                return true;
+            } catch (Exception e) {
+                logger.debug("Redis操作失败，切换到内存缓存: {}", e.getMessage());
+                redisAvailable = false;
+            }
         }
+        // 使用内存缓存
+        return memoryCache.set(key, value);
     }
 
     public boolean set1Mins(String key, Object value) {
-        try {
-            redisTemplate.opsForValue().set(key, value, 1, TimeUnit.MINUTES);
-            return true;
-        } catch (Exception e) {
-            e.printStackTrace();
-            return false;
-        }
+        return set(key, value, 1, TimeUnit.MINUTES);
     }
 
     /**
@@ -216,29 +359,17 @@ public class RedisManager {
      * @return
      */
     public boolean set30Mins(String key, Object value) {
-        try {
-            redisTemplate.opsForValue().set(key, value, 30, TimeUnit.MINUTES);
-            return true;
-        } catch (Exception e) {
-            e.printStackTrace();
-            return false;
-        }
+        return set(key, value, 30, TimeUnit.MINUTES);
     }
 
     /**
-     * 普通缓存放入并设置时间30分钟
+     * 普通缓存放入并设置时间24小时
      * @param key
      * @param value
      * @return
      */
     public boolean set24Hours(String key, Object value) {
-        try {
-            redisTemplate.opsForValue().set(key, value, 24, TimeUnit.HOURS);
-            return true;
-        } catch (Exception e) {
-            e.printStackTrace();
-            return false;
-        }
+        return set(key, value, 24, TimeUnit.HOURS);
     }
     /**
      * 普通缓存放入并设置时间
@@ -249,17 +380,21 @@ public class RedisManager {
      * @return true成功 false 失败
      */
     public boolean set(String key, Object value, long time, TimeUnit timeUnit) {
-        try {
-            if (time > 0) {
-                redisTemplate.opsForValue().set(key, value, time, timeUnit);
-            } else {
-                set(key, value);
+        if (redisAvailable && redisTemplate != null) {
+            try {
+                if (time > 0) {
+                    redisTemplate.opsForValue().set(key, value, time, timeUnit);
+                } else {
+                    redisTemplate.opsForValue().set(key, value);
+                }
+                return true;
+            } catch (Exception e) {
+                logger.debug("Redis操作失败，切换到内存缓存: {}", e.getMessage());
+                redisAvailable = false;
             }
-            return true;
-        } catch (Exception e) {
-            e.printStackTrace();
-            return false;
         }
+        // 使用内存缓存
+        return memoryCache.set(key, value, time, timeUnit);
     }
 
     /**
